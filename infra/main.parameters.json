@@ -29,11 +29,17 @@
       "deployVM": {
         "value": "${AZURE_DEPLOY_VM}"
       },
+      "deployVmCse": {
+        "value": "${AZURE_DEPLOY_VM_CSE}"
+      },
       "deployVPN": {
         "value": "${AZURE_DEPLOY_VPN}"
       },
       "vmSize": {
         "value": "${AZURE_VM_SIZE}"
+      },
+      "vmAntiMalware": {
+        "value": "${AZURE_VM_ANTI_MALWARE}"
       },
       "aoaiLocation": {
         "value": "${AOAI_LOCATION}"
@@ -86,6 +92,21 @@
           "existingVnetResourceGroupName": "${VNET_RESOURCE_GROUP_NAME}",
           "existingVnetName": "${VNET_NAME}"
         }
-      }	
-    }
+      },
+      "existingAiSubnetName": {
+        "value": "${EXISTING_AI_SUBNET_NAME}"
+      },
+      "existingAppIntSubnetName": {
+        "value": "${EXISTING_APP_INT_SUBNET_NAME}"
+      },
+      "existingAppServicesSubnetName": {
+        "value": "${EXISTING_APP_SERVICES_SUBNET_NAME}"
+      },
+      "existingDatabaseSubnetName": {
+        "value": "${EXISTING_DATABASE_SUBNET_NAME}"
+      },
+      "existingDnsZoneResourceGroupName": {
+        "value": "${EXISTING_DNS_ZONE_RG_NAME}"
+      }
+  }
 }

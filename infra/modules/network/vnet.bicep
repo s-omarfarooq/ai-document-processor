@@ -32,8 +32,8 @@ param appServicesNsgName string = 'appServices-nsg'
 param databaseNsgName string = 'database-nsg'
 param bastionNsgName string = 'bastion-nsg'
 
-// Network Security Groups
-resource aiNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+// Network Security Groups – only created when deploying a new VNet
+resource aiNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = if (!vnetReuse) {
   name: aiNsgName
   location: location
   tags: tags
@@ -42,7 +42,7 @@ resource aiNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   }
 }
 
-resource appIntNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+resource appIntNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = if (!vnetReuse) {
   name: appIntNsgName
   location: location
   tags: tags
@@ -51,7 +51,7 @@ resource appIntNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   }
 }
 
-resource appServicesNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+resource appServicesNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = if (!vnetReuse) {
   name: appServicesNsgName
   location: location
   tags: tags
@@ -60,7 +60,7 @@ resource appServicesNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   }
 }
 
-resource databaseNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+resource databaseNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = if (!vnetReuse) {
   name: databaseNsgName
   location: location
   tags: tags
@@ -69,7 +69,7 @@ resource databaseNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   }
 }
 
-resource bastionNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+resource bastionNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = if (!vnetReuse) {
   name: bastionNsgName
   location: location
   tags: tags
@@ -203,7 +203,7 @@ var subnets = [
       privateEndpointNetworkPolicies: 'Enabled'
       privateLinkServiceNetworkPolicies: 'Enabled'
       networkSecurityGroup: {
-        id: aiNsg.id
+        id: aiNsg!.id
       }
       serviceEndpoints: [
         {
@@ -222,7 +222,7 @@ var subnets = [
       privateEndpointNetworkPolicies: 'Enabled'
       privateLinkServiceNetworkPolicies: 'Enabled'
       networkSecurityGroup: {
-        id: appServicesNsg.id
+        id: appServicesNsg!.id
       }
       delegations: [
         {
@@ -245,7 +245,7 @@ var subnets = [
       privateEndpointNetworkPolicies: 'Enabled'
       privateLinkServiceNetworkPolicies: 'Enabled'
       networkSecurityGroup: {
-        id: databaseNsg.id
+        id: databaseNsg!.id
       }
     }
   }
@@ -256,7 +256,7 @@ var subnets = [
       privateEndpointNetworkPolicies: 'Enabled'
       privateLinkServiceNetworkPolicies: 'Enabled'
       networkSecurityGroup: {
-        id: bastionNsg.id
+        id: bastionNsg!.id
       }
     }
   }
@@ -276,7 +276,7 @@ var subnets = [
         }
       ]
       networkSecurityGroup: {
-        id: appIntNsg.id
+        id: appIntNsg!.id
       }
     }
   }

@@ -55,6 +55,11 @@ param vmUserInitialPassword string
 param deployVM bool
 var _deployVM = deployVM
 
+@description('Deploy the VM Custom Script Extension (CSE). Set to false to skip running install.ps1 during provisioning.')
+@allowed([false, true])
+param deployVmCse bool = true
+var _deployVmCse = deployVmCse
+
 
 @description('Deploy VPN?')
 @allowed([false, true])
@@ -107,6 +112,23 @@ param vmAntiMalware bool = true
 
 // flag that indicates if we're reusing a vnet
 var _vnetReuse = _azureReuseConfig.vnetReuse
+
+// ─── Subnet names for existing VNet (only used when vnetReuse = true) ────────
+@description('Name of the subnet used for AI/service private endpoints in the existing VNet.')
+param existingAiSubnetName string = 'ai-endpoints'
+@description('Name of the subnet used for VNet integration (app integration) in the existing VNet.')
+param existingAppIntSubnetName string = 'ai-app-integration'
+@description('Name of the subnet used for the Function App in the existing VNet.')
+param existingAppServicesSubnetName string = 'ai-app-services'
+@description('Name of the subnet used for data/database private endpoints in the existing VNet.')
+param existingDatabaseSubnetName string = 'ai-data-endpoints'
+@description('Resource group that contains the existing private DNS zones. Defaults to the existing VNet resource group when empty.')
+param existingDnsZoneResourceGroupName string = ''
+
+// Helpers for existing VNet coordinates
+var _existingVnetRG   = _azureReuseConfig.existingVnetResourceGroupName
+var _existingVnetNameResolved = _azureReuseConfig.existingVnetName
+var _dnsZoneRG = !empty(existingDnsZoneResourceGroupName) ? existingDnsZoneResourceGroupName : _existingVnetRG
 
 @description('Virtual network name, you can leave as it is to generate a random name.')
 param vnetName string = ''
@@ -205,7 +227,9 @@ module logAnalyticsWorkspace './modules/management_governance/log-analytics-work
   }
 }
 
-module azureMonitorPrivateLinkScope './modules/security/private-link-scope.bicep' = if (_networkIsolation && !_vnetReuse) {
+// Azure Monitor Private Link Scope is always created when network isolation is on,
+// regardless of VNet reuse, because it scopes the new Log Analytics/App Insights resources.
+module azureMonitorPrivateLinkScope './modules/security/private-link-scope.bicep' = if (_networkIsolation) {
   // // scope: ResourceGroup
   name: '${abbrs.networking.privateLink}${suffix}'
   params: {
@@ -223,7 +247,7 @@ module automationDnsZone './modules/network/private-dns-zones.bicep' = if (_netw
   params: {
     dnsZoneName: 'privatelink.agentsvc.azure-automation.net'
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -233,7 +257,7 @@ module odsInsightsDnsZone './modules/network/private-dns-zones.bicep' = if (_net
   params: {
     dnsZoneName: 'privatelink.ods.opinsights.azure.com'
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -243,7 +267,7 @@ module omsInsightsDnsZone './modules/network/private-dns-zones.bicep' = if (_net
   params: {
     dnsZoneName: 'privatelink.oms.opinsights.azure.com'
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -253,22 +277,22 @@ module azMonitorDnsZone './modules/network/private-dns-zones.bicep' = if (_netwo
   params: {
     dnsZoneName: 'privatelink.monitor.azure.com'
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
 var logAnalyticsPEName = '${abbrs.managementGovernance.logAnalyticsWorkspace}${abbrs.security.privateEndpoint}${suffix}'
-module logAnalyticsPe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
+module logAnalyticsPe './modules/network/private-endpoint.bicep' = if (_networkIsolation) {
   name: logAnalyticsPEName
   // // scope: ResourceGroup
   params: {
     location: location
     name: logAnalyticsPEName
     tags: tags
-    subnetId: _networkIsolation?vnet.outputs.aiSubId:''
+    subnetId: _aiSubnetId
     serviceId: azureMonitorPrivateLinkScope.outputs.id
     groupIds: ['azuremonitor']
-    dnsZoneId: _networkIsolation?azMonitorDnsZone.outputs.id:''
+    dnsZoneId: _azMonitorDnsZoneId
   }
 }
 
@@ -375,21 +399,21 @@ module vaultDnsZone './modules/network/private-dns-zones.bicep' = if (_networkIs
   params: {
     dnsZoneName: 'privatelink.vaultcore.azure.net' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
-module keyvaultpe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
+module keyvaultpe './modules/network/private-endpoint.bicep' = if (_networkIsolation) {
   // // scope : resourceGroup
   name: 'keyvaultpe'
   params: {
     location: location
     name: _azureKeyvaultPe
     tags: tags
-    subnetId: _networkIsolation?vnet.outputs.aiSubId:''
+    subnetId: _aiSubnetId
     serviceId: keyVault.outputs.id
     groupIds: ['Vault']
-    dnsZoneId: _networkIsolation?vaultDnsZone.outputs.id:''
+    dnsZoneId: _vaultDnsZoneId
   }
 }
 
@@ -410,7 +434,8 @@ var keyVaultSecretsUserIdentityAssignmentsAll = concat(keyVaultSecretsUserIdenti
   }
 ])
 
-var subnets = reduce(
+// subnets map is only populated when network isolation is on (vnet module is deployed)
+var subnets = _networkIsolation ? reduce(
   map(vnet.outputs.subnets, subnet => {
       '${subnet.name}': {
         id: subnet.id
@@ -419,7 +444,59 @@ var subnets = reduce(
     }),
   {},
   (cur, acc) => union(cur, acc)
-)
+) : {}
+
+// ─── Computed subnet resource IDs ─────────────────────────────────────────
+// Works for both new-VNet and VNet-reuse deployments.
+var _aiSubnetId = _networkIsolation
+  ? (_vnetReuse
+      ? resourceId(_existingVnetRG, 'Microsoft.Network/virtualNetworks/subnets', _existingVnetNameResolved, existingAiSubnetName)
+      : vnet.outputs.aiSubId)
+  : ''
+
+var _appServicesSubnetId = _networkIsolation
+  ? (_vnetReuse
+      ? resourceId(_existingVnetRG, 'Microsoft.Network/virtualNetworks/subnets', _existingVnetNameResolved, existingAppServicesSubnetName)
+      : vnet.outputs.appServicesSubId)
+  : ''
+
+var _databaseSubnetId = _networkIsolation
+  ? (_vnetReuse
+      ? resourceId(_existingVnetRG, 'Microsoft.Network/virtualNetworks/subnets', _existingVnetNameResolved, existingDatabaseSubnetName)
+      : vnet.outputs.databaseSubId)
+  : ''
+
+var _appIntSubnetId = _networkIsolation
+  ? (_vnetReuse
+      ? resourceId(_existingVnetRG, 'Microsoft.Network/virtualNetworks/subnets', _existingVnetNameResolved, existingAppIntSubnetName)
+      : vnet.outputs.appIntSubId)
+  : ''
+
+var _vnetId = _networkIsolation
+  ? (_vnetReuse
+      ? resourceId(_existingVnetRG, 'Microsoft.Network/virtualNetworks', _existingVnetNameResolved)
+      : vnet.outputs.id)
+  : ''
+
+// ─── Computed private DNS zone resource IDs ───────────────────────────────
+// When reusing an existing VNet the DNS zones already exist in the hub RG;
+// When reusing an existing VNet the DNS Private Resolver handles all name resolution
+// centrally, so private endpoint DNS zone groups must NOT be created (the zones may
+// not exist as standard Azure Private DNS Zones at all, or they are not linked here).
+// Return '' so the private-endpoint module skips the zone group.
+var _vaultDnsZoneId        = _vnetReuse ? '' : (_networkIsolation ? vaultDnsZone.outputs.id        : '')
+var _documentsDnsZoneId    = _vnetReuse ? '' : (_networkIsolation ? documentsDnsZone.outputs.id    : '')
+var _blobDnsZoneId         = _vnetReuse ? '' : (_networkIsolation ? blobDnsZone.outputs.id          : '')
+var _queueDnsZoneId        = _vnetReuse ? '' : (_networkIsolation ? queueDnsZone.outputs.id         : '')
+var _tableDnsZoneId        = _vnetReuse ? '' : (_networkIsolation ? tableDnsZone.outputs.id         : '')
+var _fileDnsZoneId         = _vnetReuse ? '' : (_networkIsolation ? fileDnsZone.outputs.id          : '')
+var _appConfigDnsZoneId    = _vnetReuse ? '' : (_networkIsolation ? appConfigDnsZone.outputs.id    : '')
+var _websitesDnsZoneId     = _vnetReuse ? '' : (_networkIsolation ? websitesDnsZone.outputs.id     : '')
+var _cogservicesDnsZoneId  = _vnetReuse ? '' : (_networkIsolation ? cogservicesDnsZone.outputs.id  : '')
+var _openaiDnsZoneId       = _vnetReuse ? '' : (_networkIsolation ? openaiDnsZone.outputs.id       : '')
+var _aiServicesDnsZoneId   = _vnetReuse ? '' : (_networkIsolation ? aiServicesDnsZone.outputs.id   : '')
+var _azMonitorDnsZoneId    = _vnetReuse ? '' : (_networkIsolation ? azMonitorDnsZone.outputs.id    : '')
+var _privateLinkScopeId    = _networkIsolation ? azureMonitorPrivateLinkScope.outputs.id : ''
 
 // 1. Key Vault
 module keyVault './modules/security/key-vault.bicep' = {
@@ -514,7 +591,7 @@ module cogservicesDnsZone './modules/network/private-dns-zones.bicep' = if (_net
   params: {
     dnsZoneName: 'privatelink.cognitiveservices.azure.com' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -524,7 +601,7 @@ module openaiDnsZone './modules/network/private-dns-zones.bicep' = if (_networkI
   params: {
     dnsZoneName: 'privatelink.openai.azure.com'
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -535,7 +612,7 @@ module aiServicesDnsZone './modules/network/private-dns-zones.bicep' = if (_netw
   params: {
     dnsZoneName: 'privatelink.services.ai.azure.com'
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -551,21 +628,21 @@ module documentsDnsZone './modules/network/private-dns-zones.bicep' = if (_netwo
   params: {
     dnsZoneName: 'privatelink.documents.azure.com' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
-module cosmospe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
+module cosmospe './modules/network/private-endpoint.bicep' = if (_networkIsolation) {
   // scope : resourceGroup
   name: 'cosmospe'
   params: {
     location: location
     name: _azureDbAccountPe
     tags: tags
-    subnetId: _networkIsolation?vnet.outputs.databaseSubId:''
+    subnetId: _databaseSubnetId
     serviceId: cosmos.outputs.id
     groupIds: ['Sql']
-    dnsZoneId: _networkIsolation?documentsDnsZone.outputs.id:''
+    dnsZoneId: _documentsDnsZoneId
   }
 }
 
@@ -639,7 +716,9 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
       }
     ]
   }
-  dependsOn: _networkIsolation ? [vnet, aiServicesDnsZone, cogservicesDnsZone, openaiDnsZone] : []
+  // When vnetReuse=true the DNS zone modules are skipped; only depend on vnet.
+  // When vnetReuse=false also wait for the DNS zone modules before starting.
+  dependsOn: _networkIsolation ? (_vnetReuse ? [vnet] : [vnet, aiServicesDnsZone, cogservicesDnsZone, openaiDnsZone]) : []
 }
 
 // Fix: AccountProvisioningStateInvalid race condition
@@ -647,26 +726,29 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
 // so ARM can start the PE before the account's internal provisioningState reaches "Succeeded".
 // By creating the PE here — outside the AVM module — with dependsOn: [aiFoundry], ARM guarantees
 // the entire aiFoundry deployment (account + project) is fully complete before this PE starts.
-module aiFoundryPe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
+module aiFoundryPe './modules/network/private-endpoint.bicep' = if (_networkIsolation) {
   name: 'aiFoundryPe'
   params: {
     location: location
     name: 'pep-${aiFoundryName}-account'
     tags: tags
-    subnetId: vnet.outputs.aiSubId
+    subnetId: _aiSubnetId
     serviceId: resourceId('Microsoft.CognitiveServices/accounts', aiFoundryName)
     groupIds: ['account']
     // CognitiveServices accounts require three DNS zones for the single 'account' PE
     dnsZoneIds: [
-      cogservicesDnsZone.outputs.id
-      openaiDnsZone.outputs.id
-      aiServicesDnsZone.outputs.id
+      _cogservicesDnsZoneId
+      _openaiDnsZoneId
+      _aiServicesDnsZoneId
     ]
   }
   dependsOn: [aiFoundry]
 }
 
-module vnet './modules/network/vnet.bicep' = if (_networkIsolation && !_vnetReuse) {
+// Deploy vnet module whenever network isolation is on.
+// When vnetReuse=true the module references the existing VNet and outputs its subnet IDs;
+// when vnetReuse=false it creates a new VNet and subnets.
+module vnet './modules/network/vnet.bicep' = if (_networkIsolation) {
   // scope : resourceGroup
   name: 'virtual-network'
   params: {
@@ -680,6 +762,11 @@ module vnet './modules/network/vnet.bicep' = if (_networkIsolation && !_vnetReus
     appServicePlanId: hostingPlan.outputs.resourceId
     appServicePlanName: hostingPlan.outputs.name
     functionAppHostPlan: functionAppHostPlan
+    // Pass the client's subnet names so outputs resolve to the correct subnet IDs
+    aiSubnetName:          _vnetReuse ? existingAiSubnetName          : 'aiSubnet'
+    appIntSubnetName:      _vnetReuse ? existingAppIntSubnetName      : 'appIntSubnet'
+    appServicesSubnetName: _vnetReuse ? existingAppServicesSubnetName : 'appServicesSubnet'
+    databaseSubnetName:    _vnetReuse ? existingDatabaseSubnetName    : 'databaseSubnet'
   }
 }
 
@@ -700,21 +787,21 @@ module appConfigDnsZone './modules/network/private-dns-zones.bicep' = if (_netwo
   params: {
     dnsZoneName: 'privatelink.azconfig.io' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
-module appConfigPe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
+module appConfigPe './modules/network/private-endpoint.bicep' = if (_networkIsolation) {
   // scope : resourceGroup
   name: 'appConfigPe'
   params: {
     location: location
     name: _azureAppConfigPe
     tags: tags
-    subnetId: _networkIsolation?vnet.outputs.aiSubId:''
+    subnetId: _aiSubnetId
     serviceId: appConfig.outputs.id
     groupIds: ['configurationStores']
-    dnsZoneId: _networkIsolation?appConfigDnsZone.outputs.id:''
+    dnsZoneId: _appConfigDnsZoneId
   }
 }
 
@@ -759,7 +846,7 @@ module blobDnsZone './modules/network/private-dns-zones.bicep' = if (_networkIso
   params: {
     dnsZoneName: 'privatelink.blob.${environment().suffixes.storage}' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -769,7 +856,7 @@ module queueDnsZone './modules/network/private-dns-zones.bicep' = if (_networkIs
   params: {
     dnsZoneName: 'privatelink.queue.${environment().suffixes.storage}' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -779,7 +866,7 @@ module tableDnsZone './modules/network/private-dns-zones.bicep' = if (_networkIs
   params: {
     dnsZoneName: 'privatelink.table.${environment().suffixes.storage}' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
@@ -789,26 +876,24 @@ module fileDnsZone './modules/network/private-dns-zones.bicep' = if (_networkIso
   params: {
     dnsZoneName: 'privatelink.file.${environment().suffixes.storage}' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
-module storagePe './modules/storage/storage-private-endpoints.bicep' = if (_networkIsolation && !_vnetReuse){
+module storagePe './modules/storage/storage-private-endpoints.bicep' = if (_networkIsolation){
   // scope : resourceGroup
   name: 'storage-pe'
   dependsOn: [
     vnet
     storage
-    blobDnsZone
-    queueDnsZone
-    tableDnsZone
-    fileDnsZone
   ]
   params: {
     location: location
     name: storageAccountName
     tags: tags
-    vnetName: _vnetName
+    subnetId: _aiSubnetId
+    dnsZoneResourceGroupName: _dnsZoneRG
+    skipDnsZoneGroup: _vnetReuse
   }
 }
 
@@ -840,7 +925,7 @@ module storage './modules/storage/storage-account.bicep' = {
       ipRules : []
       virtualNetworkRules : (_networkIsolation && !_vnetReuse) ? [
         {
-          id: vnet.outputs.aiSubId
+          id: _aiSubnetId
           action: 'Allow'
         }
       ] : []
@@ -848,21 +933,20 @@ module storage './modules/storage/storage-account.bicep' = {
   }  
 }
 
-module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_networkIsolation && !_vnetReuse){
+module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_networkIsolation){
   // scope : resourceGroup
   name: 'proc-storage-pe'
   dependsOn: [
     vnet
     procFuncStorage
-    queueDnsZone
-    tableDnsZone
-    fileDnsZone
   ]
   params: {
     location: location
     name: funcStorageName
     tags: tags
-    vnetName: _vnetName
+    subnetId: _aiSubnetId
+    dnsZoneResourceGroupName: _dnsZoneRG
+    skipDnsZoneGroup: _vnetReuse
   }
 }
 
@@ -910,7 +994,7 @@ module procFuncStorage 'br/public:avm/res/storage/storage-account:0.25.0' = {
       bypass: 'AzureServices'
       virtualNetworkRules: (_networkIsolation && !_vnetReuse) ? [
         {
-          id: vnet.outputs.aiSubId
+          id: _aiSubnetId
           action: 'Allow'
         }
       ] : []
@@ -956,21 +1040,21 @@ module websitesDnsZone './modules/network/private-dns-zones.bicep' = if (_networ
   params: {
     dnsZoneName: 'privatelink.azurewebsites.net' 
     tags: tags
-    virtualNetworkName: _networkIsolation?vnet.outputs.name:''
+    virtualNetworkName: _networkIsolation?_vnetName:''
   }
 }
 
-module processingFunctionAppPe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
+module processingFunctionAppPe './modules/network/private-endpoint.bicep' = if (_networkIsolation) {
   // scope : resourceGroup
   name: _processingfunctionAppPe
   params: {
     location: location
     name: _processingfunctionAppPe
     tags: tags
-    subnetId: _networkIsolation?vnet.outputs.aiSubId:''
+    subnetId: _aiSubnetId
     serviceId: processingFunctionApp.outputs.resourceId
     groupIds: ['sites']
-    dnsZoneId: _networkIsolation?websitesDnsZone.outputs.id:''
+    dnsZoneId: _websitesDnsZoneId
   }
 }
 
@@ -1070,7 +1154,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         version: '3.11'
       }
     } : null
-    virtualNetworkSubnetId: _networkIsolation?vnet.outputs.appServicesSubId:''
+    virtualNetworkSubnetId: _networkIsolation?_appServicesSubnetId:''
     siteConfig: {
       alwaysOn: (functionAppHostPlan != 'FlexConsumption') ? true: null
       linuxFxVersion: (functionAppHostPlan != 'FlexConsumption') ? 'Python|3.11' : null
@@ -1349,14 +1433,14 @@ resource keyVaultSecretsUserRole 'Microsoft.Authorization/roleDefinitions@2022-0
 // }
 
 // Bastion Host
-module testVmBastionHost 'br/public:avm/res/network/bastion-host:0.8.0' = if (_deployVM && _networkIsolation) {
+module testVmBastionHost 'br/public:avm/res/network/bastion-host:0.8.0' = if (_deployVM && _networkIsolation && !_vnetReuse) {
   // scope: resourceGroup
   name: 'bastionHost'
   params: {
     // Bastion host name
     name: '${abbrs.security.bastion}testvm-${suffix}'
     #disable-next-line BCP318
-    virtualNetworkResourceId: vnet.outputs.id
+    virtualNetworkResourceId: _vnetId
     location: location
     skuName: 'Standard'
     tags: tags
@@ -1458,7 +1542,7 @@ var _fileUris = [
 ]
 
 
-resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_deployVM && _networkIsolation) {
+resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_deployVM && _networkIsolation && _deployVmCse) {
   // // scope: ResourceGroup
   name: '${_ztVmName}/cse'
   location: location
@@ -1640,3 +1724,4 @@ var _azureReuseConfig = union(_azureReuseConfigDefaults, {
     existingDataIngestionFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.existingDataIngestionFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageResourceGroupName : azureReuseConfig.existingDataIngestionFunctionAppStorageResourceGroupName)
   }
 )
+

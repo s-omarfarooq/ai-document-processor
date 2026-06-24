@@ -10,7 +10,11 @@ param dnsZoneId string = ''
 // When provided, takes precedence over dnsZoneId.
 param dnsZoneIds array = []
 
-var effectiveZoneIds = !empty(dnsZoneIds) ? dnsZoneIds : [dnsZoneId]
+// Effective zone IDs: prefer explicit array, fall back to single ID, filter out empty strings
+var effectiveZoneIds = filter(
+  !empty(dnsZoneIds) ? dnsZoneIds : [dnsZoneId],
+  id => !empty(id)
+)
 
 resource privateEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   name: name
@@ -32,7 +36,10 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   }
 }
 
-resource privateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+// Only create the DNS zone group when at least one valid zone ID is supplied.
+// When reusing an existing VNet with centrally-managed DNS zones the caller
+// may omit zone IDs – DNS records are managed externally in that case.
+resource privateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = if (!empty(effectiveZoneIds)) {
   parent: privateEndpoint
   name: '${name}-group'
   properties: {
